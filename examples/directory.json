@@ -1,0 +1,24 @@
+{
+  "format": "road-incident-exchange-directory",
+  "version": "1.0",
+  "generated": "2026-12-20T10:10:00Z",
+  "feeds": [
+    {
+      "url": "https://example.org/open/v1/",
+      "publisher": {
+        "name": "Example"
+      },
+      "coverage": {
+        "countries": [
+          "FR"
+        ],
+        "bbox": [
+          -5.5,
+          41.0,
+          9.8,
+          51.2
+        ]
+      }
+    }
+  ]
+}

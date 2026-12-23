@@ -1,0 +1,103 @@
+{
+  "format": "road-incident-exchange",
+  "version": "1.0",
+  "generated": "2026-12-20T10:10:00Z",
+  "disclaimer": "Information only. It does not replace road signs, signals or official notices, and may be incomplete, late or wrong. Incidents of kind \"crowd\" come from drivers and are not verified.",
+  "sources": [
+    {
+      "id": "rrn",
+      "kind": "official",
+      "origin": "Bison Futé",
+      "licence": "Licence Ouverte 2.0",
+      "licence_url": "https://spdx.org/licenses/etalab-2.0.html",
+      "attribution": "Directions interdépartementales des routes (Bison Futé), Licence Ouverte 2.0",
+      "updated": "2026-12-20T10:10:00Z"
+    },
+    {
+      "id": "dialog",
+      "kind": "official",
+      "origin": "DiaLog",
+      "licence": "Licence Ouverte 2.0",
+      "licence_url": "https://spdx.org/licenses/etalab-2.0.html",
+      "attribution": "DiaLog (DGITM), Licence Ouverte 2.0",
+      "updated": "2026-12-20T03:10:00Z"
+    },
+    {
+      "id": "dgt",
+      "kind": "official",
+      "origin": "DGT",
+      "licence": "CC BY",
+      "attribution": "DGT (Dirección General de Tráfico), CC BY",
+      "updated": "2026-12-20T10:00:00Z"
+    },
+    {
+      "id": "reports",
+      "kind": "crowd",
+      "origin": "conducteurs Snailway",
+      "licence": "Licence Ouverte 2.0",
+      "licence_url": "https://spdx.org/licenses/etalab-2.0.html",
+      "attribution": "Conducteurs Snailway, Licence Ouverte 2.0",
+      "updated": "2026-12-20T10:10:00Z"
+    }
+  ],
+  "coverage": {
+    "countries": [
+      "AD",
+      "AL",
+      "AT",
+      "AX",
+      "BA",
+      "BE",
+      "BG",
+      "CH",
+      "CZ",
+      "DE",
+      "DK",
+      "EE",
+      "ES",
+      "FI",
+      "FR",
+      "GB",
+      "GG",
+      "GR",
+      "HR",
+      "HU",
+      "IE",
+      "IM",
+      "IT",
+      "JE",
+      "LI",
+      "LT",
+      "LU",
+      "LV",
+      "MC",
+      "MD",
+      "ME",
+      "MK",
+      "MT",
+      "NL",
+      "NO",
+      "PL",
+      "PT",
+      "RO",
+      "RS",
+      "SE",
+      "SI",
+      "SK",
+      "SM",
+      "UA",
+      "VA",
+      "XK"
+    ]
+  },
+  "publisher": {
+    "name": "Snailway"
+  },
+  "geometry_attribution": "Road geometry and names © OpenStreetMap contributors, ODbL 1.0",
+  "geometry_licence": "ODbL 1.0",
+  "geometry_licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "links": {
+    "incidents": "incidents.geojson",
+    "changes": "changes.json"
+  }
+}

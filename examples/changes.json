@@ -1,0 +1,51 @@
+{
+  "epoch": "3f9c2a7d5b1e4c68",
+  "generated": "2026-12-20T10:10:00Z",
+  "floor": 1,
+  "seq": 2,
+  "changes": [
+    {
+      "seq": 1,
+      "event": "created",
+      "item": {
+        "type": "Feature",
+        "id": "reports:000000000001",
+        "geometry": {
+          "type": "Point",
+          "coordinates": [
+            3.0,
+            43.0
+          ]
+        },
+        "properties": {
+          "category": "info",
+          "type": "accident",
+          "label": "Accident",
+          "label_lang": "fr",
+          "end": "2026-12-20T15:00:00Z",
+          "direction": "both",
+          "geometry_verified": false,
+          "geometry_origin": "openstreetmap",
+          "source": {
+            "kind": "crowd",
+            "origin": "conducteurs Snailway",
+            "ref": "000000000001",
+            "licence": "Licence Ouverte 2.0"
+          },
+          "crowd": {
+            "people": 2,
+            "last": "2026-12-20T09:55:00Z"
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "event": "deleted",
+      "item": {
+        "id": "dialog:00000000-0000-4000-8000-000000000001"
+      },
+      "reason": "ended"
+    }
+  ]
+}

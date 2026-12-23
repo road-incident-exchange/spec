@@ -1,0 +1,111 @@
+{
+  "type": "FeatureCollection",
+  "generated": "2026-12-20T10:10:00Z",
+  "epoch": "3f9c2a7d5b1e4c68",
+  "seq": 2,
+  "features": [
+    {
+      "type": "Feature",
+      "id": "rrn:000000-000000-001",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            2.0,
+            44.0
+          ],
+          [
+            2.05,
+            44.01
+          ]
+        ]
+      },
+      "properties": {
+        "category": "closure",
+        "datex_type": "RoadOrCarriagewayOrLaneManagement",
+        "label": "Route fermée",
+        "label_lang": "fr",
+        "road": "D 999",
+        "start": "2026-12-20T08:00:00Z",
+        "end": "2026-12-20T18:03:00Z",
+        "direction": "both",
+        "restrictions": {
+          "max_weight_t": 7.5,
+          "vehicle_types": [
+            "heavyGoodsVehicle"
+          ],
+          "exceptions": [
+            "localResident"
+          ]
+        },
+        "geometry_verified": true,
+        "geometry_origin": "openstreetmap",
+        "source": {
+          "kind": "official",
+          "origin": "Bison Futé",
+          "ref": "000000-000000-001",
+          "licence": "Licence Ouverte 2.0"
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "dgt:ES-0000001",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          1.0,
+          41.0
+        ]
+      },
+      "properties": {
+        "category": "closure",
+        "datex_type": "RoadOrCarriagewayOrLaneManagement",
+        "label": "Route fermée",
+        "label_lang": "fr",
+        "road": "AP-999",
+        "start": "2026-12-19T22:00:00Z",
+        "direction": "negative",
+        "geometry_verified": false,
+        "geometry_origin": "source",
+        "source": {
+          "kind": "official",
+          "origin": "DGT",
+          "ref": "ES-0000001",
+          "licence": "CC BY"
+        }
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "reports:000000000001",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          3.0,
+          43.0
+        ]
+      },
+      "properties": {
+        "category": "info",
+        "type": "accident",
+        "label": "Accident",
+        "label_lang": "fr",
+        "end": "2026-12-20T15:00:00Z",
+        "direction": "both",
+        "geometry_verified": false,
+        "geometry_origin": "openstreetmap",
+        "source": {
+          "kind": "crowd",
+          "origin": "conducteurs Snailway",
+          "ref": "000000000001",
+          "licence": "Licence Ouverte 2.0"
+        },
+        "crowd": {
+          "people": 2,
+          "last": "2026-12-20T09:55:00Z"
+        }
+      }
+    }
+  ]
+}
