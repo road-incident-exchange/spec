@@ -1,5 +1,5 @@
 title: Road Incident Exchange
 description: A small open format to exchange road incidents (GeoJSON), and a directory of feeds
 url: https://road-incident-exchange.org
-exclude: [tools]
+exclude: [tools, relay]
 include: [LICENSE.md]

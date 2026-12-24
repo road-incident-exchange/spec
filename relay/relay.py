@@ -7,14 +7,20 @@ identifier, no key and no network address anywhere. Python 3.10 or later, standa
 
 from __future__ import annotations
 
+import hmac
 import json
 import math
+import os
 import random
 import re
+import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FORMAT = "road-presence-exchange"
 VERSION = "0.1"
@@ -22,6 +28,12 @@ CELL_DEGREES = 0.1
 KINDS = ("cyclist", "pedestrian", "horse_rider", "other")
 MEMBERS = {"id", "kind", "lat", "lon", "heading", "speed", "count", "age_ms", "end"}
 ID_FORM = re.compile(r"[A-Za-z0-9_-]{22,64}")
+DISCLAIMER = ("Information only. A presence shows that a phone said it was there a few seconds ago. No alert does not "
+              "mean that the road is clear: most road users are not shown. Presences are not verified and may be wrong.")
+PRIVACY = ("Presences are kept in memory for 30 seconds and nowhere else. No position, identifier or network address "
+           "is written to any log.")
+CELL_PATH = re.compile(r"cells/(0|[1-9][0-9]{0,3})/(0|[1-9][0-9]{0,3})\.json")
+SWEEP_EVERY_S = 5
 WHOLE = {"heading": (0, 359), "speed": (0, 99), "count": (1, 50)}      # optional whole numbers and their range
 
 
@@ -227,3 +239,239 @@ class Store:
             mine.discard(ident)
             if not mine:
                 del self._ids[presence.address]
+
+
+# --- settings --------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Config:
+    operator_name: str
+    operator_contact: str
+    host: str = "127.0.0.1"
+    port: int = 8086
+    prefix: str = "/presence/v0/"
+    bbox: tuple[float, float, float, float] | None = None
+    countries: tuple[str, ...] = ()
+    keys: frozenset = frozenset()
+    trust_forwarded: bool = False
+    limits: Limits = field(default_factory=Limits)
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "Config":
+        """The settings from PRESENCE_* variables. A `ValueError` names the variable at fault, never its value."""
+        def text(name, default=None):
+            value = environ.get(name, "").strip()
+            if value:
+                return value
+            if default is None:
+                raise ValueError(f"{name} is required")
+            return default
+
+        def whole(name, default, low=0, high=10**9):
+            value = text(name, str(default))
+            if not value.isascii() or not value.isdigit() or not low <= int(value) <= high:
+                raise ValueError(f"{name} must be a whole number from {low} to {high}")
+            return int(value)
+
+        prefix = text("PRESENCE_PREFIX", "/presence/v0/")
+        if not re.fullmatch(r"/([A-Za-z0-9_.-]+/?)*", prefix) or ".." in prefix:
+            raise ValueError("PRESENCE_PREFIX must be a folder such as /presence/v0/")
+        bbox = None
+        if environ.get("PRESENCE_BBOX", "").strip():
+            try:
+                west, south, east, north = (float(part) for part in environ["PRESENCE_BBOX"].split(","))
+                if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+                    raise ValueError
+            except ValueError:
+                raise ValueError("PRESENCE_BBOX must be west,south,east,north in degrees") from None
+            bbox = (west, south, east, north)
+        countries = tuple(part.strip() for part in environ.get("PRESENCE_COUNTRIES", "").split(",") if part.strip())
+        if any(not re.fullmatch(r"[A-Z]{2}", country) for country in countries):
+            raise ValueError("PRESENCE_COUNTRIES must be a list of two-letter codes such as FR,BE")
+        forwarded = text("PRESENCE_TRUST_FORWARDED", "off")
+        if forwarded not in ("on", "off"):
+            raise ValueError("PRESENCE_TRUST_FORWARDED must be on or off")
+        keys = frozenset()
+        if environ.get("PRESENCE_KEYS_FILE", "").strip():
+            try:
+                with open(environ["PRESENCE_KEYS_FILE"].strip(), encoding="utf-8") as file:
+                    keys = frozenset(line.strip() for line in file if line.strip() and not line.lstrip().startswith("#"))
+            except (OSError, UnicodeError):
+                raise ValueError("PRESENCE_KEYS_FILE cannot be read") from None
+            if not keys or any(not re.fullmatch(r"[A-Za-z0-9._~+/=-]{16,200}", key) for key in keys):
+                raise ValueError("PRESENCE_KEYS_FILE must hold one key per line, 16 to 200 characters, "
+                                 "letters, digits and ._~+/=-")
+        defaults = Limits()
+        limits = replace(defaults,
+                         ids_per_address=whole("PRESENCE_IDS_PER_ADDRESS", defaults.ids_per_address),
+                         posts_per_minute=whole("PRESENCE_POSTS_PER_MINUTE", defaults.posts_per_minute),
+                         max_presences=whole("PRESENCE_MAX_PRESENCES", defaults.max_presences, low=1))
+        return cls(operator_name=text("PRESENCE_OPERATOR_NAME"), operator_contact=text("PRESENCE_OPERATOR_CONTACT"),
+                   host=text("PRESENCE_HOST", "127.0.0.1"), port=whole("PRESENCE_PORT", 8086, high=65535),
+                   prefix=prefix if prefix.endswith("/") else prefix + "/", bbox=bbox, countries=countries, keys=keys,
+                   trust_forwarded=forwarded == "on", limits=limits)
+
+
+def _utc(now: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+
+
+def index_document(config: Config, now: float) -> dict:
+    limits = config.limits
+    coverage = {}
+    if config.countries:
+        coverage["countries"] = list(config.countries)
+    if config.bbox:
+        coverage["bbox"] = list(config.bbox)
+    return {"format": FORMAT, "version": VERSION, "generated": _utc(now),
+            "operator": {"name": config.operator_name, "contact": config.operator_contact}, "coverage": coverage,
+            "cell_degrees": CELL_DEGREES, "ttl": limits.ttl_s,
+            "limits": {"max_fix_age_ms": limits.max_fix_age_ms, "min_interval_s": limits.min_interval_s,
+                       "id_life_s": limits.id_life_s, "max_body_bytes": limits.max_body},
+            "write": "key" if config.keys else "open", "disclaimer": DISCLAIMER, "privacy": PRIVACY}
+
+
+# --- over HTTP -------------------------------------------------------------------------------------------------------
+
+class _Handler(BaseHTTPRequestHandler):
+    server_version = "presence-relay"
+    sys_version = ""
+
+    def setup(self):
+        self.timeout = self.server.request_timeout
+        super().setup()
+
+    def log_message(self, format, *args):       # noqa: A002 - nothing about a request is ever written
+        pass
+
+    def send_error(self, code, message=None, explain=None):
+        """The refusals of the base class (bad request line, unknown method), without repeating what was sent."""
+        self.close_connection = True
+        self._send(code, {"error": HTTPStatus(code).phrase.lower()})
+
+    def _send(self, status: int, doc=None, *, cache: bool = False, extra: dict | None = None) -> None:
+        raw = b"" if doc is None else json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.send_response_only(status)
+        if doc is not None:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        if cache:
+            self.send_header("Cache-Control", "public, max-age=2")
+        for name, value in (extra or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if getattr(self, "command", None) != "HEAD":
+            self.wfile.write(raw)
+
+    def _handle(self) -> None:
+        try:
+            self._answer()
+        except Refused as refusal:
+            self._send(refusal.status, {"error": refusal.reason})
+        except OSError:                          # the other side left or stalled: nothing to say, nothing to write
+            self.close_connection = True
+        except Exception as error:               # noqa: BLE001 - one fixed line, the class of the error and no more
+            sys.stderr.write(f"relay: a request failed ({type(error).__name__})\n")
+            self.close_connection = True
+            try:
+                self._send(500, {"error": "the relay failed"})
+            except OSError:
+                pass
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _handle
+
+    def _answer(self) -> None:
+        config, store = self.server.config, self.server.store
+        if not self.path.startswith(config.prefix) or "?" in self.path or "#" in self.path:
+            raise Refused(404, "not found")
+        rest = self.path[len(config.prefix):]
+        cell = CELL_PATH.fullmatch(rest)
+        if cell is not None and not (int(cell[1]) <= 3599 and int(cell[2]) <= 1799):
+            cell = None
+        if rest != "presence" and rest != "index.json" and cell is None:
+            raise Refused(404, "not found")
+        allowed = ("POST",) if rest == "presence" else ("GET", "HEAD")
+        if self.command == "OPTIONS":
+            return self._send(204, extra={"Access-Control-Allow-Methods": "GET, POST",
+                                          "Access-Control-Allow-Headers": "Authorization, Content-Type"})
+        if self.command not in allowed:
+            raise Refused(405, "method not allowed")
+        if rest == "index.json":
+            return self._send(200, index_document(config, time.time()), cache=True)
+        if cell is not None:
+            return self._send(200, {"format": FORMAT, "version": VERSION, "generated": _utc(time.time()),
+                                    "ttl": config.limits.ttl_s, "presences": store.cell(int(cell[1]), int(cell[2]))},
+                              cache=True)
+        self.close_connection = True
+        if config.keys:
+            scheme, _, given = self.headers.get("Authorization", "").partition(" ")
+            given = given.strip().encode("utf-8", "replace")
+            if scheme != "Bearer" or not any([hmac.compare_digest(given, key.encode()) for key in config.keys]):
+                raise Refused(401, "a write key is required")
+        length = self.headers.get("Content-Length", "")
+        if not length.isascii() or not length.isdigit():
+            raise Refused(411, "Content-Length is required")
+        if int(length) > config.limits.max_body:
+            if int(length) <= 65536:
+                self.rfile.read(int(length))     # let the sender finish, so that it can read the refusal
+            raise Refused(413, "the body is too long")
+        body = self.rfile.read(int(length))
+        if len(body) < int(length):
+            raise Refused(400, "the body is shorter than announced")
+        store.put(parse_presence(body, config.limits, config.bbox), self._address())
+        self._send(204)
+
+    def _address(self) -> str:
+        if self.server.config.trust_forwarded:
+            first = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()[:64]
+            if first:
+                return first
+        return self.client_address[0]
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128                 # the default of 5 resets connections as soon as senders arrive together
+
+    def handle_error(self, request, client_address):
+        pass                                     # a broken connection: nothing is written about it
+
+    def server_close(self):
+        self.stopped.set()
+        super().server_close()
+
+
+def make_server(config: Config, store: Store, request_timeout: float = 10.0) -> ThreadingHTTPServer:
+    server = _Server((config.host, config.port), _Handler)
+    server.config, server.store, server.request_timeout = config, store, request_timeout
+    server.stopped = threading.Event()
+
+    def sweeping():
+        while not server.stopped.wait(SWEEP_EVERY_S):
+            store.sweep()
+
+    threading.Thread(target=sweeping, daemon=True).start()
+    return server
+
+
+def main(argv=None) -> int:
+    try:
+        config = Config.from_env(os.environ)
+    except ValueError as error:
+        print(f"relay: {error}", file=sys.stderr)
+        return 2
+    server = make_server(config, Store(config.limits))
+    print(f"relay: listening on port {server.server_address[1]}, folder {config.prefix}, "
+          f"write {'key' if config.keys else 'open'}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
