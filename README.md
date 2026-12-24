@@ -53,17 +53,40 @@ Two projects work on the same subject without defining an exchange format:
 ## Résumé en français
 
 Road Incident Exchange est un petit format ouvert pour échanger des incidents routiers (fermetures, travaux,
-accidents) en GeoJSON, coordonnées longitude d'abord. Un flux se compose de trois fichiers statiques :
-`index.json` (version, sources, licences, mise en garde), `incidents.geojson` (les incidents en cours) et
-`changes.json` (les changements numérotés récents, 30 minutes par défaut). Règle de lecture : le lecteur garde
-l'`epoch` et son dernier `seq` ; il recharge l'instantané si l'`epoch` change, si son `seq` est inférieur à
-`floor` moins 1, si le `seq` du fichier recule ou si un fichier est illisible (tronqué, JSON invalide) ; sinon
-il applique les changements dans l'ordre. En cas d'erreur HTTP, il garde ce qu'il a et réessaie plus tard. Chaque incident
-indique sa source et sa licence : les données officielles gardent leur licence (Licence Ouverte 2.0 pour Bison
-Futé et DiaLog, CC BY pour la DGT), les signalements de conducteurs sont sous Licence Ouverte 2.0 ; la géométrie
-et les noms de routes tirés d'OpenStreetMap relèvent de l'ODbL 1.0 (mention `geometry_attribution` de `index.json`) :
-chaque incident dit d'où vient sa géométrie (`geometry_origin`), et l'index donne la date des données de chaque source (`updated`).
-Le texte du format est sous CC BY 4.0, les schémas, les exemples et l'outil de vérification sous MIT, l'annuaire sous CC0 1.0. Les heures des signalements sont arrondies à 5 minutes, mais l'arrondi ne protège pas contre un lecteur qui
-interroge en continu : il voit le changement apparaître peu après le signalement, et un signalement n'apparaît
-qu'à partir du deuxième conducteur. L'information ne remplace pas la
-signalisation et n'est pas garantie complète.
+accidents) en GeoJSON, coordonnées longitude d'abord.
+
+**Trois fichiers statiques**
+
+| Fichier | Contenu |
+|---|---|
+| `index.json` | Version, sources, licences, mise en garde. |
+| `incidents.geojson` | Les incidents en cours. |
+| `changes.json` | Les changements numérotés récents (30 minutes par défaut). |
+
+**Règle de lecture**
+
+Le lecteur garde l'`epoch` et son dernier `seq`.
+
+- Il recharge l'instantané si l'`epoch` change, si son `seq` est inférieur à `floor` moins 1, si le `seq` du
+  fichier recule ou si un fichier est illisible (tronqué, JSON invalide).
+- Sinon, il applique les changements dans l'ordre.
+- En cas d'erreur HTTP, il garde ce qu'il a et réessaie plus tard.
+
+**Sources et licences**
+
+- Chaque incident indique sa source et sa licence.
+- Les données officielles gardent leur licence : Licence Ouverte 2.0 pour Bison Futé et DiaLog, CC BY pour la DGT.
+- Les signalements de conducteurs sont sous Licence Ouverte 2.0.
+- La géométrie et les noms de routes tirés d'OpenStreetMap relèvent de l'ODbL 1.0 (mention `geometry_attribution`
+  de `index.json`). Chaque incident dit d'où vient sa géométrie (`geometry_origin`), et l'index donne la date des
+  données de chaque source (`updated`).
+- Le texte du format est sous CC BY 4.0 ; les schémas, les exemples et l'outil de vérification sous MIT ;
+  l'annuaire sous CC0 1.0.
+
+**Vie privée**
+
+- Un signalement n'apparaît qu'à partir du deuxième conducteur.
+- Les heures des signalements sont arrondies à 5 minutes. L'arrondi ne protège pas contre un lecteur qui interroge
+  en continu : il voit le changement apparaître peu après le signalement.
+
+L'information ne remplace pas la signalisation et n'est pas garantie complète.
