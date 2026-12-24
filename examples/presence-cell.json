@@ -1,0 +1,24 @@
+{
+  "format": "road-presence-exchange",
+  "version": "0.1",
+  "generated": "2026-12-24T14:00:00Z",
+  "ttl": 30,
+  "presences": [
+    {
+      "kind": "cyclist",
+      "lat": 43.6102,
+      "lon": 3.8767,
+      "heading": 270,
+      "speed": 22,
+      "count": 1,
+      "age": 4
+    },
+    {
+      "kind": "horse_rider",
+      "lat": 43.6541,
+      "lon": 3.812,
+      "count": 3,
+      "age": 11
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "format": "road-presence-exchange",
+  "version": "0.1",
+  "generated": "2026-12-24T14:00:00Z",
+  "operator": {
+    "name": "Example",
+    "contact": "relay@example.org"
+  },
+  "coverage": {
+    "countries": [
+      "FR"
+    ],
+    "bbox": [
+      -5.5,
+      41.0,
+      9.8,
+      51.2
+    ]
+  },
+  "cell_degrees": 0.1,
+  "ttl": 30,
+  "limits": {
+    "max_fix_age_ms": 10000,
+    "min_interval_s": 2,
+    "id_life_s": 600,
+    "max_body_bytes": 512
+  },
+  "write": "open",
+  "disclaimer": "Information only. A presence shows that a phone said it was there a few seconds ago. No alert does not mean that the road is clear: most road users are not shown. Presences are not verified and may be wrong.",
+  "privacy": "Presences are kept in memory for 30 seconds and nowhere else. No position, identifier or network address is written to any log."
+}
