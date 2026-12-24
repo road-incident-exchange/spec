@@ -66,6 +66,8 @@ class CellTest(unittest.TestCase):
         self.assertEqual(r.cell_of(43.6, 3.9), (1839, 1336))
         for tenth in range(-1800, 1800):
             self.assertEqual(r.cell_of(0, tenth / 10)[0], tenth + 1800, tenth)
+        for tenth in range(-900, 900):
+            self.assertEqual(r.cell_of(tenth / 10, 0)[1], tenth + 900, tenth)
 
 
 class ParseTest(unittest.TestCase):
@@ -87,6 +89,10 @@ class ParseTest(unittest.TestCase):
         got = r.parse_presence(body(lat=43.61024999, lon=3.87675001), LIMITS, None)
         self.assertEqual((got["lat"], got["lon"]), (43.6102, 3.8768))
 
+    def test_no_minus_zero(self):
+        got = r.parse_presence(body(lat=-0.00001, lon=-0.00001), LIMITS, None)
+        self.assertEqual((str(got["lat"]), str(got["lon"])), ("0.0", "0.0"))
+
     def test_whole_floats_are_integers(self):
         self.assertEqual(r.parse_presence(body(speed=22.0), LIMITS, None)["speed"], 22)
 
@@ -97,6 +103,11 @@ class ParseTest(unittest.TestCase):
         for member in ("lat", "lon", "heading", "speed", "count", "age_ms"):
             for raw in ("NaN", "Infinity", "-Infinity", "true", '"12"', "null", "1e999", "[1]"):
                 with self.subTest(member=member, raw=raw):
+                    self.refused(json.dumps({**json.loads(body()), member: 0}).replace(
+                        f'"{member}": 0', f'"{member}": {raw}').encode())
+        for member in ("lat", "lon", "heading", "speed", "count", "age_ms"):
+            for raw in ("1" + "0" * 350, "-1" + "0" * 350):
+                with self.subTest(member=member, huge=raw[:2]):
                     self.refused(json.dumps({**json.loads(body()), member: 0}).replace(
                         f'"{member}": 0', f'"{member}": {raw}').encode())
         for member, value in (("speed", 12.5), ("lat", 91), ("lat", -91), ("lon", 181), ("lon", -181), ("count", 0),
@@ -146,6 +157,8 @@ class ParseTest(unittest.TestCase):
         self.refused(json.dumps({"id": ID, "end": "yes"}).encode())
         self.refused(json.dumps({"id": ID, "end": False}).encode())
         self.refused(json.dumps({"end": True}).encode())
+        self.refused(json.dumps({"id": ID, "end": True, "lat": "junk"}).encode())
+        self.refused(json.dumps({"id": ID, "end": True, "kind": "cyclist"}).encode())
         self.assertNotIn("end", r.parse_presence(body(end=False), LIMITS, None))
 
     def test_reason_never_echoes_input(self):
@@ -192,10 +205,18 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.sweep(), 1)
 
     def test_expires_after_ttl(self):
-        self.put()
+        self.put(age_ms=0)
         self.clock.now += 29
         self.assertEqual(len(self.store.cell(1838, 1336)), 1)
         self.clock.now += 2
+        self.assertEqual(self.store.cell(1838, 1336), [])
+        self.assertEqual(self.store.sweep(), 0)
+
+    def test_life_counts_from_the_fix(self):
+        self.put(age_ms=10000)
+        self.clock.now += 19
+        self.assertEqual(self.store.cell(1838, 1336)[0]["age"], 29)
+        self.clock.now += 1.5
         self.assertEqual(self.store.cell(1838, 1336), [])
         self.assertEqual(self.store.sweep(), 0)
 
@@ -228,6 +249,41 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.cell(1838, 1336), [])
         self.assertEqual(self.store.sweep(), 0)
 
+    def test_an_id_is_not_accepted_again_after_a_pause(self):
+        self.put()
+        self.clock.now += 31
+        self.refused(410, self.put)
+        self.clock.now += 500
+        self.refused(410, self.put)
+        self.clock.now += 200
+        self.put()                           # forgotten ten minutes after it was last refused or dropped
+
+    def test_an_id_is_not_accepted_again_after_end(self):
+        self.put()
+        self.store.put({"id": ident(0), "end": True}, "a")
+        self.clock.now += 3
+        self.refused(410, self.put)
+
+    def test_too_many_retired_ids_503(self):
+        store = self.make(max_presences=2, ids_per_address=0)
+        for n in range(8):
+            self.put(n, store=store)
+            store.put({"id": ident(n), "end": True}, "a")
+        self.refused(503, lambda: self.put(8, store=store))
+        self.clock.now += 601
+        self.put(8, store=store)
+
+    def test_full_store_is_not_swept_at_every_refusal(self):
+        store = self.make(max_presences=2)
+        self.put(0, store=store)
+        self.put(1, store=store)
+        swept = []
+        inner = store._sweep
+        store._sweep = lambda now: swept.append(now) or inner(now)
+        for n in range(2, 12):
+            self.refused(503, lambda: self.put(n, store=store))
+        self.assertLessEqual(len(swept), 1)
+
     def test_end_of_unknown_id_is_ok(self):
         self.store.put({"id": ident(7), "end": True}, "a")
         self.assertEqual(self.store.sweep(), 0)
@@ -239,7 +295,7 @@ class StoreTest(unittest.TestCase):
         self.refused(503, lambda: self.put(3, store=store))
         self.clock.now += 3
         self.put(1, store=store)
-        self.clock.now += 28                 # 0 and 2 expire, 1 lives
+        self.clock.now += 28                 # 0 and 2 expire, 1 lives (fix ages are 0.8 s)
         self.put(3, store=store)
         self.assertEqual(store.sweep(), 2)
 
@@ -258,7 +314,7 @@ class StoreTest(unittest.TestCase):
         self.refused(429, lambda: self.put(store=store))
         self.put(address="b", n=1, store=store)
         self.clock.now += 60
-        self.put(store=store)
+        self.put(2, store=store)             # a new id: the first one ended with its presence
 
     def test_limits_zero_disable(self):
         store = self.make(ids_per_address=0, posts_per_minute=0)
@@ -298,6 +354,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual((config.bbox, config.countries, config.keys, config.trust_forwarded),
                          (None, (), frozenset(), False))
         self.assertEqual(config.limits, r.Limits())
+        self.assertEqual(config.limits.ids_per_address, 200)
 
     def test_settings(self):
         config = r.Config.from_env({**ENV, "PRESENCE_BBOX": "-5.5,41,9.8,51.2", "PRESENCE_COUNTRIES": "FR, BE",
@@ -339,10 +396,11 @@ class ConfigTest(unittest.TestCase):
 
 
 class HttpTest(unittest.TestCase):
-    def start(self, timeout=10.0, **env):
+    def start(self, timeout=10.0, max_connections=512, **env):
         self.config = r.Config.from_env({**ENV, **env})
         self.store = r.Store(self.config.limits)
-        self.server = r.make_server(self.config, self.store, request_timeout=timeout)
+        self.server = r.make_server(self.config, self.store, request_timeout=timeout,
+                                    max_connections=max_connections)
         self.port = self.server.server_address[1]
         thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
@@ -453,6 +511,57 @@ class HttpTest(unittest.TestCase):
         self.assertIn(b" 400 ", self.raw(head + b"Content-Length: 100\r\n\r\n{").split(b"\r\n")[0])
         self.assertEqual(self.store.sweep(), 0)
 
+    def test_huge_content_length_413(self):
+        path = self.config.prefix.encode() + b"presence"
+        first = self.raw(b"POST " + path + b" HTTP/1.1\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n")
+        self.assertIn(b" 413 ", first.split(b"\r\n")[0])
+        self.assertEqual(self.written.getvalue(), "")
+
+    def test_huge_number_422_and_nothing_written(self):
+        raw = body().replace(b'"lat": 43.6102', b'"lat": 1' + b"0" * 350)
+        self.assertEqual(self.ask("POST", "presence", raw)[0], 422)
+        self.assertEqual(self.written.getvalue(), "")
+
+    def test_dripping_sender_is_dropped_at_the_deadline(self):
+        self.start(timeout=0.6)
+        path = self.config.prefix.encode() + b"presence"
+        for request in (b"POST " + path + b" HTTP/1.1\r\nContent-Length: 400\r\n\r\n", b"GET " + path,
+                        b"POST " + path + b" HTTP/1.1\r\nContent-Length: 60000\r\n\r\n"):
+            with self.subTest(request=request[:40]):
+                started = time.monotonic()
+                with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+                    sock.sendall(request)
+                    try:
+                        while time.monotonic() - started < 5:
+                            sock.sendall(b" ")
+                            time.sleep(0.15)
+                    except OSError:
+                        pass
+                self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(self.ask("GET", "index.json")[0], 200)
+        self.assertEqual(self.written.getvalue(), "")
+
+    def test_connections_are_capped(self):
+        self.start(timeout=1.0, max_connections=4)
+        idle = [socket.create_connection(("127.0.0.1", self.port), timeout=5) for _ in range(4)]
+        self.addCleanup(lambda: [sock.close() for sock in idle])
+        time.sleep(0.2)
+        with self.assertRaises((http.client.HTTPException, OSError)):
+            self.ask("GET", "index.json")
+        time.sleep(2.2)                      # the idle ones are dropped at their deadline
+        self.assertEqual(self.ask("GET", "index.json")[0], 200)
+
+    def test_port_in_use_says_so(self):
+        with self.assertRaises(OSError):
+            r.make_server(r.Config.from_env({**ENV, "PRESENCE_PORT": str(self.port)}), self.store)
+
+    def test_bearer_scheme_in_any_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "keys"
+            path.write_text(KEY + "\n", encoding="utf-8")
+            self.start(PRESENCE_KEYS_FILE=str(path))
+        self.assertEqual(self.post(headers={"Authorization": "bearer " + KEY}), 204)
+
     def test_stalled_sender_is_dropped(self):
         self.start(timeout=0.3)
         path = self.config.prefix.encode() + b"presence"
@@ -505,10 +614,7 @@ class HttpTest(unittest.TestCase):
 
     def test_a_failing_request_writes_one_fixed_line(self):
         self.store.cell = lambda x, y: 1 / 0
-        with self.assertRaises((http.client.HTTPException, ConnectionError, json.JSONDecodeError)):
-            status = self.ask("GET", "cells/1838/1336.json")[0]
-            self.assertEqual(status, 500)
-            raise ConnectionError
+        self.assertEqual(self.ask("GET", "cells/1838/1336.json")[::2], (500, {"error": "the relay failed"}))
         self.assertEqual(self.written.getvalue(), "relay: a request failed (ZeroDivisionError)\n")
 
     def test_many_threads(self):

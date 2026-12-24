@@ -3,7 +3,9 @@
 
 They ride to and fro along a straight line you give and post their presence every 4 seconds. Nothing here
 is real: use it on a relay of your own, never on someone else's. The riders follow section 5 of the document as
-far as it applies to them: silent for the first 500 m, a new id well within 10 minutes, withdrawn at the end.
+far as it applies to them: silent for the first 500 m and a random stretch more, a new id well within 10 minutes,
+the abandoned id withdrawn, everything withdrawn at the end. They never stop and have no home, so the rules about
+stops and private zones do not show here.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import secrets
 import sys
 import time
@@ -18,7 +21,7 @@ import urllib.error
 import urllib.request
 
 EVERY_S = 4
-SILENT_M = 500
+SILENT_M = (500, 1000)   # each rider stays silent for a distance drawn in this range
 ID_LIFE_S = 540          # under the 10 minutes a relay allows
 DEGREE_M = 111_320
 
@@ -33,15 +36,24 @@ class Rider:
         east = (end[1] - start[1]) * DEGREE_M * math.cos(math.radians((start[0] + end[0]) / 2))
         self.length_m = math.hypot(north, east)
         self.heading = round(math.degrees(math.atan2(east, north))) % 360
+        self.silent_m = random.uniform(*SILENT_M)
         self._epoch = None
+        self._withdrawn: list[str] = []
         self.id = None
+
+    def withdrawn(self) -> list[str]:
+        """The ids abandoned since the last call: each is to be withdrawn from the relay with `end`."""
+        out, self._withdrawn = self._withdrawn, []
+        return out
 
     def message(self, t: float) -> dict | None:
         """The presence to post `t` seconds after setting off, or None while the rider must stay silent."""
         ridden = self.km_h / 3.6 * t
-        if ridden < SILENT_M:
+        if ridden < self.silent_m:
             return None
         if int(t // ID_LIFE_S) != self._epoch:
+            if self.id is not None:
+                self._withdrawn.append(self.id)
             self._epoch, self.id = int(t // ID_LIFE_S), secrets.token_urlsafe(16)
         along = (self.offset_m + ridden) % (2 * self.length_m)
         back = along > self.length_m
@@ -80,14 +92,14 @@ def _relay(text: str) -> str:
     return text if text.endswith("/") else text + "/"
 
 
-def _positive(kind):
+def _within(kind, low, high):
     def parse(text: str):
         try:
             value = kind(text)
         except ValueError:
-            raise argparse.ArgumentTypeError("give a number above 0") from None
-        if not 0 < value < 1e6:
-            raise argparse.ArgumentTypeError("give a number above 0")
+            value = None
+        if value is None or not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"give a number from {low} to {high}")
         return value
     return parse
 
@@ -97,11 +109,14 @@ def main(argv=None, *, clock=time.monotonic, sleep=time.sleep) -> int:
     parser.add_argument("--relay", required=True, type=_relay, help="folder of the relay")
     parser.add_argument("--from", dest="start", required=True, type=_point, metavar="LAT,LON")
     parser.add_argument("--to", dest="end", required=True, type=_point, metavar="LAT,LON")
-    parser.add_argument("--riders", type=_positive(int), default=20)
-    parser.add_argument("--speed", type=_positive(float), default=22, help="km/h")
-    parser.add_argument("--seconds", type=_positive(float), default=120, help="how long to ride")
+    parser.add_argument("--riders", type=_within(int, 1, 1000), default=20)
+    parser.add_argument("--speed", type=_within(float, 8, 99), default=22,
+                        help="km/h, from 8 (below, a sender stays silent) to 99")
+    parser.add_argument("--seconds", type=_within(float, 1, 86400), default=300, help="how long to ride")
     parser.add_argument("--key", help="write key, when the relay asks for one")
     args = parser.parse_args(argv)
+    if args.start == args.end:
+        parser.error("--from and --to must be two different places")
     riders = [Rider(args.start, args.end, args.speed) for _ in range(args.riders)]
     for n, rider in enumerate(riders):
         rider.offset_m = 2 * rider.length_m * n / len(riders)
@@ -116,6 +131,8 @@ def main(argv=None, *, clock=time.monotonic, sleep=time.sleep) -> int:
         while (t := clock() - began) < args.seconds:
             for rider in riders:
                 message = rider.message(t)
+                for old in rider.withdrawn():
+                    post(args.relay, {"id": old, "end": True}, args.key)
                 if message is not None:
                     if post(args.relay, message, args.key):
                         accepted += 1
