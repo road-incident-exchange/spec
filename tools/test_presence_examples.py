@@ -103,6 +103,20 @@ class PresenceExamplesTest(unittest.TestCase):
                 with self.subTest(path=path, word=word):
                     self.assertNotIn(word, text)
 
+    def test_site_menu_links_presence(self):
+        layout = (ROOT / "_layouts" / "default.html").read_text(encoding="utf-8")
+        self.assertIn('<a href="{{ "/PRESENCE.html" | relative_url }}">Presence</a>', layout)
+
+    def test_relay_folder_excluded_from_site(self):
+        self.assertIn("exclude: [tools, relay]", (ROOT / "_config.yml").read_text(encoding="utf-8"))
+
+    def test_links_of_the_document_exist(self):
+        import re
+        text = (ROOT / "PRESENCE.md").read_text(encoding="utf-8")
+        for target in re.findall(r"\]\(([^)#]+)\)", text):
+            with self.subTest(target):
+                self.assertTrue((ROOT / target).exists())
+
 
 if __name__ == "__main__":
     unittest.main()
