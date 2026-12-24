@@ -2,7 +2,7 @@
 
 [directory.json](directory.json) lists the feeds known to this repository. Its form is section 10 of
 [SPEC.md](SPEC.md). A program reads it once a day at most, at
-`https://raw.githubusercontent.com/road-incident-exchange/spec/main/directory.json`.
+`https://road-incident-exchange.org/directory.json`.
 
 **Being listed is not being trusted.** The checks below say that a feed can be read and that its publisher wants it
 listed. They say nothing about whether its incidents are true, complete or up to date. Each application chooses the
