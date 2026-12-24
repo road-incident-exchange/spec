@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Road Incident Exchange">
+  <rect width="512" height="512" fill="#12312B"/>
+  <path d="M181.9 188.5 L229.7 106.9 Q256.0 62.0 282.3 106.9 L353.7 228.8" fill="none" stroke="#FFB020" stroke-width="54"/>
+  <path d="M298.2 256.7 L391.2 292.6 L405.2 194.0 Z" fill="#FFB020"/>
+  <path d="M421.7 344.7 L447.7 389.1 Q474.0 434.0 422.0 434.0 L90.0 434.0 Q38.0 434.0 64.3 389.1 L113.9 304.4" fill="none" stroke="#5CCB9F" stroke-width="54"/>
+  <path d="M165.4 339.2 L151.4 240.6 L58.4 276.5 Z" fill="#5CCB9F"/>
+  <path d="M232 190 H280 L272 300 H240 Z" fill="#FFFFFF"/>
+  <path d="M239 322 H273 L276 362 H236 Z" fill="#FFFFFF"/>
+</svg>
