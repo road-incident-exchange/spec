@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import hmac
 import json
-import math
 import os
 import random
 import re
+import socket
 import sys
 import threading
 import time
@@ -30,8 +30,9 @@ MEMBERS = {"id", "kind", "lat", "lon", "heading", "speed", "count", "age_ms", "e
 ID_FORM = re.compile(r"[A-Za-z0-9_-]{22,64}")
 DISCLAIMER = ("Information only. A presence shows that a phone said it was there a few seconds ago. No alert does not "
               "mean that the road is clear: most road users are not shown. Presences are not verified and may be wrong.")
-PRIVACY = ("Presences are kept in memory for 30 seconds and nowhere else. No position, identifier or network address "
-           "is written to any log.")
+PRIVACY = ("Presences are kept in memory for 30 seconds and nowhere else. Identifiers no longer accepted and the "
+           "counters of network addresses stay in memory for 10 minutes at most. No position, identifier or network "
+           "address is written to any log or file.")
 CELL_PATH = re.compile(r"cells/(0|[1-9][0-9]{0,3})/(0|[1-9][0-9]{0,3})\.json")
 SWEEP_EVERY_S = 5
 WHOLE = {"heading": (0, 359), "speed": (0, 99), "count": (1, 50)}      # optional whole numbers and their range
@@ -54,7 +55,7 @@ class Limits:
     id_life_s: int = 600
     max_body: int = 512
     max_presences: int = 100_000
-    ids_per_address: int = 50        # living identifiers one network address may hold; 0: no limit
+    ids_per_address: int = 200       # living identifiers one network address may hold; 0: no limit
     posts_per_minute: int = 600      # messages one network address may send in a minute; 0: no limit
 
 
@@ -79,9 +80,8 @@ def _not_json(_name):
 
 
 def _number(value, low: float, high: float, reason: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-            or not low <= value <= high:
-        raise Refused(422, reason)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise Refused(422, reason)           # the range also refuses NaN, the infinities and whole numbers of any size
     return value
 
 
@@ -110,12 +110,14 @@ def parse_presence(body: bytes, limits: Limits, bbox: tuple[float, float, float,
     if not isinstance(message.get("end", False), bool):
         raise Refused(422, "end must be true or false")
     if message.get("end"):
+        if len(message) != 2:
+            raise Refused(422, "a withdrawal carries id and end only")
         return {"id": ident, "end": True}
     if message.get("kind") not in KINDS or not isinstance(message["kind"], str):
         raise Refused(422, "kind is missing or not known")
     out = {"id": ident, "kind": message["kind"],
-           "lat": round(_number(message.get("lat"), -90, 90, "lat is missing or out of range"), 4),
-           "lon": round(_number(message.get("lon"), -180, 180, "lon is missing or out of range"), 4)}
+           "lat": round(_number(message.get("lat"), -90, 90, "lat is missing or out of range"), 4) + 0.0,
+           "lon": round(_number(message.get("lon"), -180, 180, "lon is missing or out of range"), 4) + 0.0}
     for name, (low, high) in WHOLE.items():
         if name in message:
             out[name] = _whole(message[name], low, high, f"{name} is not a whole number in range")
@@ -144,7 +146,8 @@ class Store:
         self._lock = threading.Lock()
         self._by_id: dict[str, _Presence] = {}
         self._cells: dict[tuple[int, int], dict[str, _Presence]] = {}
-        self._retired: dict[str, float] = {}             # identifier past its life -> when to forget it
+        self._retired: dict[str, float] = {}             # identifier no longer accepted -> when to forget it
+        self._swept = float("-inf")                      # when the store was last swept because it was full
         self._ids: dict[str, set[str]] = {}              # network address -> its living identifiers
         self._posts: dict[str, deque] = {}               # network address -> times of its last messages
 
@@ -155,18 +158,22 @@ class Store:
             self._count_post(address, now)
             ident = message["id"]
             known = self._by_id.get(ident)
-            if known is not None and now - known.last >= limits.ttl_s:
-                self._drop(ident, known)
+            if known is not None and now - known.fix >= limits.ttl_s:
+                self._drop(ident, known, now)
                 known = None
             if message.get("end"):
                 if known is not None:
-                    self._drop(ident, known)
+                    self._drop(ident, known, now)
                 return
             if known is None:
                 if self._retired.get(ident, 0) > now:
-                    raise Refused(410, "this id is too old: draw another")
-                if len(self._by_id) >= limits.max_presences and self._sweep(now) >= limits.max_presences:
-                    raise Refused(503, "the relay is full")
+                    raise Refused(410, "this id was used before: draw another")
+                if len(self._by_id) >= limits.max_presences or len(self._retired) >= 4 * limits.max_presences:
+                    if now - self._swept >= 1:           # at most one sweep a second, however many are refused
+                        self._swept = now
+                        self._sweep(now)
+                    if len(self._by_id) >= limits.max_presences or len(self._retired) >= 4 * limits.max_presences:
+                        raise Refused(503, "the relay is full")
                 mine = self._ids.setdefault(address, set())
                 if limits.ids_per_address and len(mine) >= limits.ids_per_address:
                     raise Refused(429, "too many identifiers from this address")
@@ -196,7 +203,7 @@ class Store:
         with self._lock:
             now = self._clock()
             out = [{**p.public, "age": max(0, int(now - p.fix))} for p in self._cells.get((x, y), {}).values()
-                   if now - p.last < self.limits.ttl_s]
+                   if now - p.fix < self.limits.ttl_s]
         self._shuffle(out)
         return out
 
@@ -206,8 +213,8 @@ class Store:
             return self._sweep(self._clock())
 
     def _sweep(self, now: float) -> int:
-        for ident, presence in [(i, p) for i, p in self._by_id.items() if now - p.last >= self.limits.ttl_s]:
-            self._drop(ident, presence)
+        for ident, presence in [(i, p) for i, p in self._by_id.items() if now - p.fix >= self.limits.ttl_s]:
+            self._drop(ident, presence, now)
         for ident in [i for i, until in self._retired.items() if until <= now]:
             del self._retired[ident]
         for address in [a for a, times in self._posts.items() if not times or now - times[-1] >= 60]:
@@ -231,8 +238,10 @@ class Store:
             if not inside:
                 del self._cells[presence.cell]
 
-    def _drop(self, ident: str, presence: _Presence) -> None:
+    def _drop(self, ident: str, presence: _Presence, now: float) -> None:
+        """Forgets a presence. Its id is not accepted again: a sender that comes back draws another."""
         del self._by_id[ident]
+        self._retired[ident] = now + self.limits.id_life_s
         self._leave_cell(ident, presence)
         mine = self._ids.get(presence.address)
         if mine is not None:
@@ -338,7 +347,7 @@ class _Handler(BaseHTTPRequestHandler):
     sys_version = ""
 
     def setup(self):
-        self.timeout = self.server.request_timeout
+        self.timeout = self.server.request_timeout       # for one read; the whole request has a deadline too
         super().setup()
 
     def log_message(self, format, *args):       # noqa: A002 - nothing about a request is ever written
@@ -407,11 +416,13 @@ class _Handler(BaseHTTPRequestHandler):
         if config.keys:
             scheme, _, given = self.headers.get("Authorization", "").partition(" ")
             given = given.strip().encode("utf-8", "replace")
-            if scheme != "Bearer" or not any([hmac.compare_digest(given, key.encode()) for key in config.keys]):
+            if scheme.lower() != "bearer" or not any([hmac.compare_digest(given, key.encode()) for key in config.keys]):
                 raise Refused(401, "a write key is required")
         length = self.headers.get("Content-Length", "")
         if not length.isascii() or not length.isdigit():
             raise Refused(411, "Content-Length is required")
+        if len(length) > 9:
+            raise Refused(413, "the body is too long")
         if int(length) > config.limits.max_body:
             if int(length) <= 65536:
                 self.rfile.read(int(length))     # let the sender finish, so that it can read the refusal
@@ -431,7 +442,42 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class _Server(ThreadingHTTPServer):
+    """One thread per connection, at most `max_connections` of them, each cut `request_timeout` after it opened."""
     daemon_threads = True
+    request_timeout = 10.0
+    max_connections = 512
+
+    def __init__(self, *args, **kwargs):
+        self.stopped = threading.Event()
+        self._open: dict = {}                    # connection -> when to cut it
+        self._open_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        with self._open_lock:
+            full = len(self._open) >= self.max_connections
+            if not full:
+                self._open[request] = time.monotonic() + self.request_timeout
+        if full:
+            return super().shutdown_request(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        with self._open_lock:
+            self._open.pop(request, None)
+        super().shutdown_request(request)
+
+    def cut_overdue(self) -> None:
+        """Closes the connections past their deadline, whatever they were doing: a slow sender holds no thread."""
+        now = time.monotonic()
+        with self._open_lock:
+            overdue = [request for request, deadline in self._open.items() if deadline <= now]
+        for request in overdue:
+            try:
+                request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     request_queue_size = 128                 # the default of 5 resets connections as soon as senders arrive together
 
     def handle_error(self, request, client_address):
@@ -442,14 +488,19 @@ class _Server(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(config: Config, store: Store, request_timeout: float = 10.0) -> ThreadingHTTPServer:
+def make_server(config: Config, store: Store, request_timeout: float = 10.0,
+                max_connections: int = 512) -> ThreadingHTTPServer:
     server = _Server((config.host, config.port), _Handler)
-    server.config, server.store, server.request_timeout = config, store, request_timeout
-    server.stopped = threading.Event()
+    server.config, server.store = config, store
+    server.request_timeout, server.max_connections = request_timeout, max_connections
 
     def sweeping():
-        while not server.stopped.wait(SWEEP_EVERY_S):
-            store.sweep()
+        swept = time.monotonic()
+        while not server.stopped.wait(min(1.0, request_timeout / 4)):
+            server.cut_overdue()
+            if time.monotonic() - swept >= SWEEP_EVERY_S:
+                swept = time.monotonic()
+                store.sweep()
 
     threading.Thread(target=sweeping, daemon=True).start()
     return server
@@ -461,7 +512,12 @@ def main(argv=None) -> int:
     except ValueError as error:
         print(f"relay: {error}", file=sys.stderr)
         return 2
-    server = make_server(config, Store(config.limits))
+    try:
+        server = make_server(config, Store(config.limits))
+    except OSError as error:
+        print(f"relay: cannot listen on PRESENCE_HOST and PRESENCE_PORT ({error.strerror or type(error).__name__})",
+              file=sys.stderr)
+        return 2
     print(f"relay: listening on port {server.server_address[1]}, folder {config.prefix}, "
           f"write {'key' if config.keys else 'open'}", flush=True)
     try:

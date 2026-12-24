@@ -11,7 +11,8 @@ DISCLAIMER = ("Information only. A presence shows that a phone said it was there
               "mean that the road is clear: most road users are not shown. Presences are not verified and may be wrong.")
 NEW_FILES = ["PRESENCE.md", "presence-directory.json", "examples/presence-message.json", "examples/presence-cell.json",
              "examples/presence-index.json", "schema/presence-message.schema.json", "schema/presence-cell.schema.json",
-             "schema/presence-index.schema.json", "schema/presence-directory.schema.json"]
+             "schema/presence-index.schema.json", "schema/presence-directory.schema.json", "relay/relay.py",
+             "relay/demo_riders.py", "relay/README.md"]
 ID = "p3XkQ9aLm2Zt7VbN4cRy8w"
 
 
@@ -75,6 +76,7 @@ class PresenceExamplesTest(unittest.TestCase):
 
     def test_end_message_needs_only_id(self):
         self.assertEqual(problems({"id": ID, "end": True}, "message"), [])
+        self.assertNotEqual(problems({"id": ID, "end": True, "kind": "cyclist"}, "message"), [])
         self.assertNotEqual(problems({"id": ID}, "message"), [])
 
     def test_message_limits(self):
@@ -92,7 +94,10 @@ class PresenceExamplesTest(unittest.TestCase):
 
     def test_document_states_the_fixed_values(self):
         text = " ".join((ROOT / "PRESENCE.md").read_text(encoding="utf-8").split())
-        for needed in ("0.1", "30 seconds", "10 minutes", "500 m", "8 km/h", "512 bytes", "Draft", DISCLAIMER):
+        for needed in ("0.1", "30 seconds", "10 minutes", "500 m", "8 km/h", "512 bytes", "Draft", DISCLAIMER,
+                       "round((lon + 180) × 10000) div 1000", "round((lat + 90) × 10000) div 1000",
+                       "between 500 m and 1000 m", "Without a private zone", "not accepted again",
+                       "Access-Control-Allow-Origin", "over the `ttl`"):
             with self.subTest(needed):
                 self.assertIn(needed, text)
 
@@ -116,6 +121,7 @@ class PresenceExamplesTest(unittest.TestCase):
         for target in re.findall(r"\]\(([^)#]+)\)", text):
             with self.subTest(target):
                 self.assertTrue((ROOT / target).exists())
+                self.assertFalse(target.startswith(("relay/", "tools/")), "not served by the site")
 
 
 if __name__ == "__main__":

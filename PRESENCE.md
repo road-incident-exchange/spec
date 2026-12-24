@@ -31,6 +31,10 @@ example `https://example.org/presence/v0/`:
 
 No address takes a query string: a relay answers 404 to any address that has one. JSON is UTF-8.
 
+So that an application running in a browser can use a relay, every answer carries
+`Access-Control-Allow-Origin: *`, and a relay answers `OPTIONS` on the three addresses, allowing the methods `GET`
+and `POST` and the headers `Authorization` and `Content-Type`. A relay may answer `HEAD` where it answers `GET`.
+
 ## 3. The presence message
 
 ```json
@@ -47,21 +51,23 @@ No address takes a query string: a relay answers 404 to any address that has one
 | `speed` | Optional. Whole km/h, 0 to 99. |
 | `count` | Optional. People travelling together as one group, 1 to 50; one phone may speak for the group. 1 when absent. |
 | `age_ms` | Optional. Age of the position fix when the message is sent, 0 to 10000. 0 when absent. |
-| `end` | Optional. `true` withdraws the presence at once; then only `id` is needed. |
+| `end` | `true` withdraws the presence at once. A withdrawal carries `id` and `end` and nothing else. |
 
 No clock time of the phone is sent: the relay dates the presence with its own clock, less `age_ms`. No other
-member is allowed, and there is no free text: a relay refuses a message with a member it does not know.
+member is allowed, and there is no free text: a relay refuses a message with a member it does not know, or with
+a member given twice. A whole number may be written `22` or `22.0`.
 
-The body is `application/json`, at most 512 bytes. The relay answers `204` with no body when it accepts.
+The body is JSON of at most 512 bytes, sent with `Content-Type: application/json`; a relay does not have to check
+that header. The relay answers `204` with no body when it accepts.
 
 ## 4. What a relay enforces
 
 | Rule | Value | Answer otherwise |
 |---|---|---|
-| Life of a presence | 30 seconds after the relay received it | it disappears by itself |
+| Life of a presence | 30 seconds after its position fix (reception less `age_ms`) | it disappears by itself |
 | Age of the position fix | at most 10 seconds (`age_ms` ≤ 10000) | `422` |
-| Time between two messages with the same `id` | at least 2 seconds | `429` |
-| Life of an `id` | 10 minutes from its first message | `410`: the application draws another |
+| Time between two presences with the same `id` (a withdrawal is never too soon) | at least 2 seconds | `429` |
+| Life of an `id` | 10 minutes from its first message; once its presence has ended, by `end` or by itself, it is not accepted again | `410`: the application draws another |
 | Size of the body | at most 512 bytes | `413` |
 | Unknown member, wrong type, value out of range, outside the relay's coverage | | `422` |
 | Write key required and missing or wrong (section 8) | | `401` |
@@ -69,9 +75,13 @@ The body is `application/json`, at most 512 bytes. The relay answers `204` with 
 
 A refusal carries `{"error": "…"}` with a short fixed text. It never repeats what was sent.
 
+What a sender does with a refusal: on `410`, draw a new `id` and go on; on `429` or `503`, send nothing for at
+least 5 seconds; on `401`, `413` or `422`, stop, because the same message will be refused again.
+
 A relay must:
 
-- keep presences in memory only, and for no longer than 30 seconds;
+- keep presences in memory only, and for no longer than 30 seconds; it may remember, in memory only and for
+  10 minutes at most, the identifiers it no longer accepts and what it counts for each network address;
 - write no position, no `id` and no network address of a sender or a reader to any log or file;
 - offer no address that gives the past, a count over time or anything about one sender;
 - give no `id` to readers, and no order that would tell senders apart (section 6);
@@ -85,15 +95,22 @@ A relay cannot see any of this. It is the duty of the application, and what its 
 
 - **Ask first.** Sharing is off until the user turns it on, after being told what section 9 says. While it is
   on, the application shows it.
-- **Stay silent near the start.** Nothing is sent during the first 500 m of an outing.
+- **Stay silent near the start.** Nothing is sent during the first 500 m of an outing, and for a further
+  distance drawn at random for each outing, so that the silence lasts between 500 m and 1000 m. A fixed distance
+  would draw a circle around the place the user left.
 - **Stay silent in private zones.** The user can draw zones (home, work) of at least 500 m radius; nothing is
-  sent inside them.
+  sent inside them. The zone the application applies is not centred on the place it protects: when the zone is
+  created, its centre is moved once, at random, by up to half its radius. Before sharing is first turned on, the
+  application asks the user for the zone of their home, and tells them what section 9 says of an outing that
+  ends outside any zone.
 - **Stay silent when stopped.** Below 8 km/h for more than 30 seconds, the application stops sending; when the
   user moves again, it draws a new `id`.
 - **Change `id`.** A new `id` at least every 10 minutes, and never one derived from the user, the phone or a
   previous `id`.
 - **Send little.** One message every 3 to 5 seconds is enough; the relay refuses more than one every 2 seconds.
-- **Withdraw.** When sharing stops, send `end`.
+- **Withdraw.** Send `end` for the `id` in use whenever sending stops: when sharing is turned off, when the
+  user stops or enters a private zone, and when a new `id` replaces it. An `id` that was withdrawn is never used
+  again.
 
 It should send only outside built-up areas. That is where a driver cannot see far and where the warning is
 useful; in town it would be noise, and that is where most homes are.
@@ -103,15 +120,20 @@ network address of a rider.
 
 ## 6. Reading a cell
 
-The world is cut into fixed cells of 0.1 degree. For a position rounded to four decimals:
+The world is cut into fixed cells of 0.1 degree. For a position rounded to four decimals, in whole-number
+arithmetic (`div` is the whole division):
 
 ```
-x = floor((lon + 180) × 10)    0 to 3599   (lon 180 belongs to 3599)
-y = floor((lat + 90) × 10)     0 to 1799   (lat 90 belongs to 1799)
+x = round((lon + 180) × 10000) div 1000    0 to 3599   (lon 180 belongs to 3599)
+y = round((lat + 90) × 10000) div 1000     0 to 1799   (lat 90 belongs to 1799)
 ```
 
-A cell is about 11 km from south to north and 8 km from west to east in France: large enough that asking for it
-does not say where the reader is.
+Do not compute `floor((lon + 180) × 10)` in floating point: it puts positions that lie exactly on a border, such
+as longitude -179.9, in the cell below.
+
+A cell is about 11 km from south to north and 8 km from west to east in France: one request for it says little
+about where the reader is. A reader that follows an itinerary asks for one cell after another, and the moments it
+changes cell give its route to within a cell; that is why a reader should go through its own server (below).
 
 `GET cells/1838/1336.json` answers:
 
@@ -134,7 +156,7 @@ A reading application:
   next kilometre;
 - should read through its own server when it does not know the relay: a relay sees which cells an address asks
   for, and this document cannot prove that it forgets them;
-- ignores a presence whose `age` is over 30.
+- ignores a presence whose `age` is over the `ttl` of the answer.
 
 A displaying application:
 
@@ -174,9 +196,12 @@ false alert, which is why section 1 forbids acting on this data alone.
 A presence is public for 30 seconds. Anyone can read a cell, and someone who reads it continuously can follow a
 lone rider during the ride, without any identifier, simply because each position continues the previous one.
 
-The rules of section 5 protect the start of an outing, its end at home and the stops. They do not hide the route
-itself. A rider who does not want to be seen on the road must not share, and an application must say so before
-sharing is turned on.
+The rules of section 5 hide the start of an outing and the stops, and hide a place only if it lies inside a
+private zone. **Without a private zone, the end of an outing is shown**: the rider is visible until they slow
+down at their door, and the last presence stays there for 30 seconds. Even with the random distances of
+section 5, someone who watches many outings of the same rider narrows down where they start. The rules do not
+hide the route itself. A rider who does not want to be seen on the road must not share, and an application must
+say all of this before sharing is turned on.
 
 A relay also sees the network address of whoever posts and of whoever reads. Section 4 forbids keeping them; a
 sender or a reader who does not know the relay can go through a server of its own (sections 5 and 6).
@@ -205,7 +230,7 @@ answering for about a month, is removed; an operator can ask for removal at any 
   `presence-directory.schema.json`: JSON Schema (2020-12) of the four documents.
 - `examples/presence-*.json`: one of each. They are invented and describe no real person.
 - `relay/`: a reference relay in one Python file with no dependency, its tests, and a program that sends
-  invented riders to try a relay. See [relay/README.md](relay/README.md).
+  invented riders to try a relay. That folder is in the repository, not on this site; start with its `README.md`.
 
 ## 12. Versions
 

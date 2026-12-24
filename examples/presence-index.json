@@ -27,5 +27,5 @@
   },
   "write": "open",
   "disclaimer": "Information only. A presence shows that a phone said it was there a few seconds ago. No alert does not mean that the road is clear: most road users are not shown. Presences are not verified and may be wrong.",
-  "privacy": "Presences are kept in memory for 30 seconds and nowhere else. No position, identifier or network address is written to any log."
+  "privacy": "Presences are kept in memory for 30 seconds and nowhere else. Identifiers no longer accepted and the counters of network addresses stay in memory for 10 minutes at most. No position, identifier or network address is written to any log or file."
 }
