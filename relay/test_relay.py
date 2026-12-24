@@ -1,9 +1,23 @@
 """Tests of the reference relay. Run: python3 -m unittest discover -s relay"""
 
+import contextlib
+import http.client
+import io
 import json
+import socket
+import sys
+import tempfile
+import threading
+import time
 import unittest
+import unittest.mock
+from pathlib import Path
 
 import relay as r
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import check_directory as cd  # noqa: E402
 
 ID = "p3XkQ9aLm2Zt7VbN4cRy8w"
 LIMITS = r.Limits()
@@ -266,6 +280,264 @@ class StoreTest(unittest.TestCase):
         store.sweep()
         self.put(1, store=store)
         self.assertEqual(store.sweep(), 1)
+
+
+ENV = {"PRESENCE_OPERATOR_NAME": "Example", "PRESENCE_OPERATOR_CONTACT": "relay@example.org", "PRESENCE_PORT": "0"}
+KEY = "k-7f3a9c1e5b2d4f60a8c1"
+
+
+def schema_problems(doc, name):
+    schema = json.loads((ROOT / "schema" / f"presence-{name}.schema.json").read_text(encoding="utf-8"))
+    return cd.conforms(doc, schema, schema)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_defaults(self):
+        config = r.Config.from_env({k: v for k, v in ENV.items() if k != "PRESENCE_PORT"})
+        self.assertEqual((config.host, config.port, config.prefix), ("127.0.0.1", 8086, "/presence/v0/"))
+        self.assertEqual((config.bbox, config.countries, config.keys, config.trust_forwarded),
+                         (None, (), frozenset(), False))
+        self.assertEqual(config.limits, r.Limits())
+
+    def test_settings(self):
+        config = r.Config.from_env({**ENV, "PRESENCE_BBOX": "-5.5,41,9.8,51.2", "PRESENCE_COUNTRIES": "FR, BE",
+                                    "PRESENCE_TRUST_FORWARDED": "on", "PRESENCE_PREFIX": "/p/v0",
+                                    "PRESENCE_IDS_PER_ADDRESS": "0", "PRESENCE_POSTS_PER_MINUTE": "7",
+                                    "PRESENCE_MAX_PRESENCES": "9", "PRESENCE_HOST": "0.0.0.0"})
+        self.assertEqual((config.bbox, config.countries, config.trust_forwarded, config.prefix, config.host),
+                         ((-5.5, 41.0, 9.8, 51.2), ("FR", "BE"), True, "/p/v0/", "0.0.0.0"))
+        self.assertEqual((config.limits.ids_per_address, config.limits.posts_per_minute, config.limits.max_presences),
+                         (0, 7, 9))
+
+    def test_missing_operator_names_the_variable(self):
+        for name in ("PRESENCE_OPERATOR_NAME", "PRESENCE_OPERATOR_CONTACT"):
+            with self.assertRaises(ValueError) as caught:
+                r.Config.from_env({k: v for k, v in ENV.items() if k != name})
+            self.assertIn(name, str(caught.exception))
+
+    def test_bad_values_do_not_echo(self):
+        for name, value in (("PRESENCE_BBOX", "SECRET123"), ("PRESENCE_BBOX", "9,41,-5,51"), ("PRESENCE_BBOX", "1,2,3"),
+                            ("PRESENCE_PORT", "SECRET123"), ("PRESENCE_TRUST_FORWARDED", "SECRET123"),
+                            ("PRESENCE_COUNTRIES", "SECRET123"), ("PRESENCE_PREFIX", "SECRET123"),
+                            ("PRESENCE_POSTS_PER_MINUTE", "-1"), ("PRESENCE_KEYS_FILE", "/nowhere/SECRET123")):
+            with self.subTest(name=name, value=value):
+                with self.assertRaises(ValueError) as caught:
+                    r.Config.from_env({**ENV, name: value})
+                self.assertIn(name, str(caught.exception))
+                self.assertNotIn("SECRET123", str(caught.exception))
+
+    def test_keys_file_comments_and_blank_lines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "keys"
+            path.write_text(f"# the bike app\n\n{KEY}\n  other-key-0123456789  \n", encoding="utf-8")
+            config = r.Config.from_env({**ENV, "PRESENCE_KEYS_FILE": str(path)})
+            self.assertEqual(config.keys, frozenset({KEY, "other-key-0123456789"}))
+            path.write_text("short\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as caught:
+                r.Config.from_env({**ENV, "PRESENCE_KEYS_FILE": str(path)})
+            self.assertNotIn("short", str(caught.exception))
+
+
+class HttpTest(unittest.TestCase):
+    def start(self, timeout=10.0, **env):
+        self.config = r.Config.from_env({**ENV, **env})
+        self.store = r.Store(self.config.limits)
+        self.server = r.make_server(self.config, self.store, request_timeout=timeout)
+        self.port = self.server.server_address[1]
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def setUp(self):
+        self.written = io.StringIO()
+        for redirect in (contextlib.redirect_stdout, contextlib.redirect_stderr):
+            context = redirect(self.written)
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+        self.start()
+
+    def ask(self, method, path, body=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request(method, self.config.prefix + path if not path.startswith("/") else path, body=body,
+                               headers=headers or {})
+            answer = connection.getresponse()
+            raw = answer.read()
+            return answer.status, dict(answer.getheaders()), (json.loads(raw) if raw else None)
+        finally:
+            connection.close()
+
+    def post(self, n=0, headers=None, **changed):
+        return self.ask("POST", "presence", body(id=ident(n), **changed), headers)[0]
+
+    def test_index_conforms_to_schema(self):
+        status, headers, doc = self.ask("GET", "index.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(schema_problems(doc, "index"), [])
+        self.assertEqual((doc["write"], doc["operator"], doc["ttl"], doc["coverage"]),
+                         ("open", {"name": "Example", "contact": "relay@example.org"}, 30, {}))
+        self.assertEqual(doc["limits"], {"max_fix_age_ms": 10000, "min_interval_s": 2.0, "id_life_s": 600,
+                                         "max_body_bytes": 512})
+        self.assertIn("No alert does not mean that the road is clear", doc["disclaimer"])
+
+    def test_index_gives_the_coverage(self):
+        self.start(PRESENCE_BBOX="-5.5,41,9.8,51.2", PRESENCE_COUNTRIES="FR")
+        doc = self.ask("GET", "index.json")[2]
+        self.assertEqual(doc["coverage"], {"countries": ["FR"], "bbox": [-5.5, 41.0, 9.8, 51.2]})
+        self.assertEqual(schema_problems(doc, "index"), [])
+        self.assertEqual(self.post(lat=60.0), 422)
+        self.assertEqual(self.ask("GET", "cells/1838/1500.json")[2]["presences"], [])
+
+    def test_post_then_read_cell(self):
+        self.assertEqual(self.ask("POST", "presence", body()), (204, unittest.mock.ANY, None))
+        status, _headers, doc = self.ask("GET", "cells/1838/1336.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(schema_problems(doc, "cell"), [])
+        self.assertEqual((doc["format"], doc["version"], doc["ttl"]), ("road-presence-exchange", "0.1", 30))
+        self.assertEqual(doc["presences"], [{"kind": "cyclist", "lat": 43.6102, "lon": 3.8767, "heading": 270,
+                                             "speed": 22, "count": 1, "age": 0}])
+        self.assertEqual(self.ask("POST", "presence", json.dumps({"id": ID, "end": True}))[0], 204)
+        self.assertEqual(self.ask("GET", "cells/1838/1336.json")[2]["presences"], [])
+
+    def test_headers_of_get(self):
+        for path in ("index.json", "cells/0/0.json"):
+            headers = self.ask("GET", path)[1]
+            self.assertEqual((headers["Cache-Control"], headers["Access-Control-Allow-Origin"], headers["Content-Type"]),
+                             ("public, max-age=2", "*", "application/json; charset=utf-8"))
+        status, headers, doc = self.ask("HEAD", "index.json")
+        self.assertEqual((status, doc), (200, None))
+        self.assertGreater(int(headers["Content-Length"]), 100)
+        status, headers, _doc = self.ask("OPTIONS", "presence")
+        self.assertEqual(status, 204)
+        self.assertEqual((headers["Access-Control-Allow-Origin"], headers["Access-Control-Allow-Methods"],
+                          headers["Access-Control-Allow-Headers"]), ("*", "GET, POST", "Authorization, Content-Type"))
+
+    def test_refusal_bodies(self):
+        self.assertEqual(self.ask("POST", "presence", body(kind="car")), (422, unittest.mock.ANY,
+                                                                          {"error": "kind is missing or not known"}))
+        self.assertEqual(self.post(), 204)
+        self.assertEqual(self.post(), 429)
+
+    def test_statuses(self):
+        for method, path, status in (("GET", "index.json?x=1", 404), ("GET", "cells/1/1.json?", 404),
+                                     ("GET", "nothing", 404), ("GET", "/", 404), ("GET", "/index.json", 404),
+                                     ("GET", "cells/a/b.json", 404), ("GET", "cells/3600/0.json", 404),
+                                     ("GET", "cells/0/1800.json", 404), ("GET", "cells/-1/0.json", 404),
+                                     ("GET", "cells/1/1", 404), ("GET", "cells/00001/1.json", 404),
+                                     ("GET", "cells/1/../../index.json", 404), ("GET", "../index.json", 404),
+                                     ("GET", "presence", 405), ("PUT", "presence", 405), ("DELETE", "presence", 405),
+                                     ("PATCH", "index.json", 405), ("POST", "index.json", 405),
+                                     ("POST", "presence?x=1", 404)):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.ask(method, path, b"{}" if method != "GET" else None)[0], status)
+
+    def raw(self, request: bytes, close_write=True) -> bytes:
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(request)
+            if close_write:
+                sock.shutdown(socket.SHUT_WR)
+            chunks = []
+            while chunk := sock.recv(4096):
+                chunks.append(chunk)
+            return b"".join(chunks)
+
+    def test_bodies(self):
+        path = self.config.prefix.encode() + b"presence"
+        head = b"POST " + path + b" HTTP/1.1\r\nHost: x\r\n"
+        self.assertIn(b" 411 ", self.raw(head + b"\r\n" + body()).split(b"\r\n")[0])
+        self.assertIn(b" 411 ", self.raw(head + b"Content-Length: abc\r\n\r\n").split(b"\r\n")[0])
+        self.assertIn(b" 411 ", self.raw(head + b"Content-Length: -5\r\n\r\n").split(b"\r\n")[0])
+        self.assertIn(b" 413 ", self.raw(head + b"Content-Length: 600\r\n\r\n" + b" " * 600).split(b"\r\n")[0])
+        self.assertIn(b" 400 ", self.raw(head + b"Content-Length: 100\r\n\r\n{").split(b"\r\n")[0])
+        self.assertEqual(self.store.sweep(), 0)
+
+    def test_stalled_sender_is_dropped(self):
+        self.start(timeout=0.3)
+        path = self.config.prefix.encode() + b"presence"
+        started = time.monotonic()
+        self.raw(b"POST " + path + b" HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{", close_write=False)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(self.ask("GET", "index.json")[0], 200)
+
+    def test_key_required(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "keys"
+            path.write_text(KEY + "\n", encoding="utf-8")
+            self.start(PRESENCE_KEYS_FILE=str(path))
+        self.assertEqual(self.post(), 401)
+        self.assertEqual(self.post(headers={"Authorization": "Bearer wrong-key-0123456789"}), 401)
+        self.assertEqual(self.post(headers={"Authorization": KEY}), 401)
+        self.assertEqual(self.post(headers={"Authorization": "Bearer " + KEY}), 204)
+        self.assertEqual(self.ask("GET", "index.json")[2]["write"], "key")
+        self.assertEqual(len(self.ask("GET", "cells/1838/1336.json")[2]["presences"]), 1)
+
+    def test_forwarded_ignored_unless_trusted(self):
+        self.start(PRESENCE_IDS_PER_ADDRESS="1")
+        self.assertEqual(self.post(0, headers={"X-Forwarded-For": "192.0.2.1"}), 204)
+        self.assertEqual(self.post(1, headers={"X-Forwarded-For": "192.0.2.2"}), 429)
+        self.start(PRESENCE_IDS_PER_ADDRESS="1", PRESENCE_TRUST_FORWARDED="on")
+        self.assertEqual(self.post(0, headers={"X-Forwarded-For": "192.0.2.1"}), 204)
+        self.assertEqual(self.post(1, headers={"X-Forwarded-For": "192.0.2.2, 198.51.100.7"}), 204)
+        self.assertEqual(self.post(2, headers={"X-Forwarded-For": " 192.0.2.2"}), 429)
+        self.assertEqual(self.post(3), 204)
+
+    def test_nothing_identifying_is_written(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "keys"
+            path.write_text(KEY + "\n", encoding="utf-8")
+            self.start(PRESENCE_KEYS_FILE=str(path), PRESENCE_TRUST_FORWARDED="on")
+        good = {"Authorization": "Bearer " + KEY, "X-Forwarded-For": "192.0.2.77"}
+        self.assertEqual(self.post(headers=good), 204)
+        self.assertEqual(self.post(headers=good), 429)
+        self.assertEqual(self.post(headers={"Authorization": "Bearer nope-" + KEY}), 401)
+        self.assertEqual(self.post(1, headers=good, lat="43.6102"), 422)
+        self.ask("GET", "cells/1838/1336.json")
+        self.ask("GET", "cells/1838/1336.json?" + ident(0))
+        self.ask("BREW", "presence", body())
+        self.raw(b"GARBAGE " + ident(0).encode() + b"\r\n\r\n")
+        self.raw(b"POST " + self.config.prefix.encode() + b"presence HTTP/1.1\r\nContent-Length: 100\r\n\r\n" + body()[:50])
+        written = self.written.getvalue()
+        for secret in (ident(0), ident(1), "43.61", "3.87", KEY, "192.0.2.77", "127.0.0.1", "1838", "1336"):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, written)
+
+    def test_a_failing_request_writes_one_fixed_line(self):
+        self.store.cell = lambda x, y: 1 / 0
+        with self.assertRaises((http.client.HTTPException, ConnectionError, json.JSONDecodeError)):
+            status = self.ask("GET", "cells/1838/1336.json")[0]
+            self.assertEqual(status, 500)
+            raise ConnectionError
+        self.assertEqual(self.written.getvalue(), "relay: a request failed (ZeroDivisionError)\n")
+
+    def test_many_threads(self):
+        self.start(PRESENCE_IDS_PER_ADDRESS="0", PRESENCE_POSTS_PER_MINUTE="0")
+        self.store.limits = r.Limits(min_interval_s=0, ids_per_address=0, posts_per_minute=0)
+        failures = []
+        until = time.monotonic() + 2
+
+        def one(n):
+            try:
+                while time.monotonic() < until:
+                    if self.post(n, lon=3.80 + (n % 5) / 10) != 204:
+                        failures.append("post")
+                    for x in (1838, 1839):
+                        status, _h, doc = self.ask("GET", f"cells/{x}/1336.json")
+                        if status != 200 or schema_problems(doc, "cell"):
+                            failures.append("get")
+            except Exception as error:      # noqa: BLE001
+                failures.append(type(error).__name__)
+
+        threads = [threading.Thread(target=one, args=(n,)) for n in range(50)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(failures, [])
+        self.assertEqual(self.store.sweep(), 50)
+        total = sum(len(self.ask("GET", f"cells/{x}/1336.json")[2]["presences"]) for x in range(1837, 1844))
+        self.assertEqual(total, 50)
 
 
 if __name__ == "__main__":

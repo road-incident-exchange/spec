@@ -21,6 +21,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: python3 -m unittest discover -s tools
+      - run: python3 -m unittest discover -s relay
       - run: python3 tools/check_directory.py
       - name: Read the feeds this pull request adds or changes
         if: github.event_name == 'pull_request'
