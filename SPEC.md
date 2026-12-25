@@ -90,6 +90,11 @@ here is the order the reference publisher writes; it carries no meaning.
 
 - `id`: `"<source id>:<reference>"`, for example `rrn:000000-000000-001`. Stable while the incident exists,
   unique in a file. The source ids of the reference publisher are `rrn`, `dialog`, `dgt` and `reports`.
+  An `id` names an entry of the source, not a fact on the road: a source may issue again, under new references,
+  entries it already published. The feed then carries a `deleted` for each old `id` and a `created` for each new
+  one, for the same closure on the same road. DiaLog did so for a batch of orders in December 2026 (127 orders,
+  about 1,800 incidents, in a 26-hour sample). A reader that follows an incident over days should match it by
+  place and dates, not by `id`.
 - `geometry`: a `LineString` when the stretch of road is known, else a `Point`. **Coordinates are
   `[longitude, latitude]`**, in degrees (WGS 84), as in GeoJSON.
 
