@@ -10,7 +10,8 @@ It is made to be read by any application, not by one.
 - Incidents can carry vehicle restrictions (weight, height, length, width).
 - A reader polls a numbered list of changes, and reloads the full snapshot when it has lost track.
 - A feed is three static files: nothing to authenticate, nothing to send.
-- Status: version 1.0, implemented by one server, whose feed is not open to the public yet. No feed is listed so far.
+- Status: version 1.0, implemented by one server. Its feed of official French incidents is public and is the first
+  entry of the [directory](DIRECTORY.md).
 
 The information does not replace road signs and is not guaranteed to be complete, current or correct.
 
