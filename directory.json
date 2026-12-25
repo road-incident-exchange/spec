@@ -1,6 +1,18 @@
 {
   "format": "road-incident-exchange-directory",
   "version": "1.0",
-  "generated": "2026-12-23T08:00:00Z",
-  "feeds": []
+  "generated": "2026-12-25T08:23:38Z",
+  "feeds": [
+    {
+      "url": "https://open.snailway.org/open/v1/",
+      "publisher": {
+        "name": "Snailway"
+      },
+      "coverage": {
+        "countries": [
+          "FR"
+        ]
+      }
+    }
+  ]
 }
